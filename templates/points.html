@@ -1,0 +1,77 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Taupen - Points</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+
+<body>
+
+    <h1>
+        <a href="/" onclick="return confirm('Are you sure you want to return to the home screen? Your current game will be lost.')">
+            TAUPEN
+        </a>
+    </h1>
+
+    {% if loser %}
+
+        <h2>GAME OVER!</h2>
+
+        <h3>{{ loser }} has lost!</h3>
+
+        <h3>Winners:</h3>
+
+        {% for winner in winners %}
+            <p>{{ winner }}</p>
+        {% endfor %}
+
+    {% endif %}
+
+    <h2>Scoreboard</h2>
+
+    {% for player in players %}
+
+        <h3>
+            {{ player.name }}
+            ({{ match_scores[loop.index0] }} wins)
+        </h3>
+
+        <p>Points this game: {{ player.score }}</p>
+
+        {% if not loser %}
+
+            <form action="/points/change/{{ loop.index0 }}/add" method="POST">
+                <button type="submit">+1</button>
+            </form>
+
+            <form action="/points/change/{{ loop.index0 }}/subtract" method="POST">
+                <button type="submit" {% if player.score == 0 %}disabled{% endif %}>
+                    -1
+                </button>
+            </form>
+
+        {% endif %}
+
+    {% endfor %}
+
+    {% if loser %}
+
+        <hr>
+
+        <h2>What would you like to do?</h2>
+
+        <form action="/restart-game" method="POST">
+            <button type="submit">Play again with same players</button>
+        </form>
+
+        <br>
+
+        <form action="/new-game" method="POST">
+            <button type="submit">Start completely new game</button>
+        </form>
+
+    {% endif %}
+
+</body>
+</html>

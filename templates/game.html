@@ -1,0 +1,65 @@
+
+<!DOCTYPE html>
+<html>
+    <head>
+        <title>Taupen - Game</title>
+        <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    </head>
+
+    <body
+        data-game-code="{{ game.game_code }}"
+        data-player-id="{{ player.id }}"
+        data-page="game"
+    >
+
+        <div class="container">
+
+            <h1>
+                <a href="/" onclick="return confirm('Are you sure you want to return to the home screen? Your current game will be lost.')">
+                    TAUPEN
+                </a>
+            </h1>
+
+            <h2>Welcome {{ player.name }}!</h2>
+
+            <h3>Your cards:</h3>
+
+            <div class="cards-section">
+                {% for card in cards %}
+                    <div class="card">
+                        {{ card.value }} of {{ card.suit }}
+                    </div>
+                {% endfor %}
+            </div>
+
+            <div class="players-section">
+
+                <h2>Players in this game</h2>
+
+                <ul id="player-list">
+                    {% for game_player in game.players %}
+                        <li data-player-id="{{ game_player.id }}">
+
+                            {{ game_player.name }}
+
+                            {% if game_player.id == player.id %}
+                                (You)
+                            {% endif %}
+
+                            {% if game_player.is_host %}
+                                (Host)
+                            {% endif %}
+
+                        </li>
+                    {% endfor %}
+                </ul>
+
+            </div>
+
+        </div>
+
+        <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+        <script src="{{ url_for('static', filename='socket.js') }}"></script>
+
+    </body>
+</html>

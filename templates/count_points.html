@@ -1,0 +1,45 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Punten tellen - Taupen</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+
+    <body>
+
+        <h1>
+            <a href="/" onclick="return confirm('Are you sure you want to return to the home screen? Your current game will be lost.')">
+                TAUPEN
+            </a>
+        </h1>
+        <h2>Players</h2>
+
+        <form action="/count-points" method="POST">
+
+            {% for player in players %}
+                <input type="text"
+                    name="players"
+                    placeholder="Player {{ loop.index }}"
+                    value="{{ player }}">
+                <br>
+            {% endfor %}
+
+            <br>
+
+            <button type="submit" name="action" value="add">
+                Add player
+            </button>
+
+            <button type="submit" name="action" value="finish">
+                All players added
+            </button>
+
+        </form>
+
+        {% if error %}
+            <p>{{ error }}</p>
+        {% endif %}
+
+    </body>
+</html>

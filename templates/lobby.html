@@ -1,0 +1,77 @@
+
+<!DOCTYPE html>
+<html>
+    <head>
+        <title>Taupen Lobby</title>
+        <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    </head>
+
+    <body
+        data-game-code="{{ game.game_code }}"
+        data-player-id="{{ session['player_id'] }}"
+        data-page="lobby"
+    >
+
+        <div class="container">
+
+            <h1>
+                <a href="/" onclick="return confirm('Are you sure you want to return to the home screen? Your current game will be lost.')">
+                    TAUPEN
+                </a>
+            </h1>
+
+            <h2>Game code: {{ game.game_code }}</h2>
+
+            <h3 id="lobby-status">Waiting for other players...</h3>
+
+            <div class="players-section">
+
+                <h3>Players in this game</h3>
+
+                <ul id="player-list">
+                    {% for player in game.players %}
+                        <li data-player-id="{{ player.id }}">
+
+                            {{ player.name }}
+
+                            {% if player.id == session['player_id'] %}
+                                (You)
+                            {% endif %}
+
+                            {% if player.is_host %}
+                                (Host)
+                            {% endif %}
+
+                        </li>
+                    {% endfor %}
+                </ul>
+
+            </div>
+
+            <div id="start-game-section">
+
+                {% if game.players|length >= 2 and session["player_id"] == game.players|selectattr("is_host")|map(attribute="id")|first %}
+
+                    <form action="{{ url_for('start_game', game_code=game.game_code) }}" method="POST">
+                        <button type="submit">Start Game</button>
+                    </form>
+
+                {% elif game.players|length < 2 %}
+
+                    <p>Waiting for at least 2 players...</p>
+
+                {% else %}
+
+                    <p>Waiting for the host to start the game...</p>
+
+                {% endif %}
+
+            </div>
+
+        </div>
+
+        <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+        <script src="{{ url_for('static', filename='socket.js') }}"></script>
+
+    </body>
+</html>

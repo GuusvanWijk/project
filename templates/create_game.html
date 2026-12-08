@@ -1,0 +1,40 @@
+
+<!DOCTYPE html>
+<html>
+    <head>
+        <title>Create Taupen Game</title>
+        <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    </head>
+
+    <body>
+
+        <h1>
+            <a href="/" onclick="return confirm('Are you sure you want to return to the home screen? Your current game will be lost.')">
+                TAUPEN
+            </a>
+        </h1>
+
+        <h2>CREATE A NEW TAUPEN GAME</h2>
+
+        <form action="/create-game" method="post">
+
+            <label for="name">Enter your name:</label>
+
+            <input
+                type="text"
+                id="name"
+                name="name"
+                maxlength="30"
+                required
+            >
+
+            <button type="submit">Create lobby</button>
+
+        </form>
+
+        {% if error %}
+            <p>{{ error }}</p>
+        {% endif %}
+
+    </body>
+</html>

@@ -1,0 +1,53 @@
+
+<!DOCTYPE html>
+<html>
+    <head>
+        <title>Join Taupen Game</title>
+        <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    </head>
+
+    <body>
+
+        <h1>
+            <a href="/" onclick="return confirm('Are you sure you want to return to the home screen? Your current game will be lost.')">
+                JOIN A TAUPEN GAME
+            </a>
+        </h1>
+
+        <form action="/join-game" method="post">
+
+            <label for="name">Enter your name:</label>
+
+            <input
+                type="text"
+                id="name"
+                name="name"
+                maxlength="30"
+                required
+            >
+
+            <br><br>
+
+            <label for="game_code">Enter game code:</label>
+
+            <input
+                type="text"
+                id="game_code"
+                name="game_code"
+                maxlength="4"
+                minlength="4"
+                required
+            >
+
+            <br><br>
+
+            <button type="submit">Join game</button>
+
+        </form>
+
+        {% if error %}
+            <p>{{ error }}</p>
+        {% endif %}
+
+    </body>
+</html>
