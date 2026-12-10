@@ -84,3 +84,72 @@ socket.on("game_started", function () {
     }
 
 });
+
+
+
+// Show the trick winner on everyone's screen
+socket.on("trick_won", function (data) {
+
+    let notification = document.getElementById("trick-notification");
+
+    // Create notification if it doesn't exist yet
+    if (!notification) {
+
+        notification = document.createElement("div");
+
+        notification.id = "trick-notification";
+        notification.className = "trick-notification";
+
+        document.body.prepend(notification);
+    }
+
+    notification.textContent = "🏆 " + data.player_name + " won the trick!";
+    notification.style.display = "block";
+
+});
+
+// Show the final played card on everyone's screen
+socket.on("card_played", function (data) {
+
+    const table = document.getElementById("played-cards");
+
+    if (!table) {
+        return;
+    }
+
+    // Remove the empty-table message
+    const emptyMessage = document.getElementById("empty-table-message");
+
+    if (emptyMessage) {
+        emptyMessage.remove();
+    }
+
+    // Create a container for the new card
+    const cardContainer = document.createElement("div");
+
+    cardContainer.className = "played-card";
+    cardContainer.style.zIndex = table.children.length + 1;
+
+    // Create the card image
+    const cardImage = document.createElement("img");
+
+    cardImage.src = "/static/cards/" + data.image;
+    cardImage.alt = data.player_name + " played a card";
+    cardImage.className = "playing-card";
+
+    // Show who played the card
+    const playerName = document.createElement("span");
+
+    playerName.textContent = data.player_name;
+
+    cardContainer.appendChild(cardImage);
+    cardContainer.appendChild(playerName);
+
+    table.appendChild(cardContainer);
+
+});
+
+// Update the game after the 3-second delay
+socket.on("game_updated", function () {
+    window.location.reload();
+});

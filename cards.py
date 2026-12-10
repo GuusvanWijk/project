@@ -8,16 +8,18 @@ class Card:
         self.value = value
 
     def get_value(self) -> int:
-        if self.value == "J":
-            return 11
-        elif self.value == "Q":
-            return 12
-        elif self.value == "K":
-            return 13
-        elif self.value == "A":
-            return 14
-        else:
-            return int(self.value)
+        card_values = {
+            "J": 1,
+            "Q": 2,
+            "K": 3,
+            "A": 4,
+            "7": 5,
+            "8": 6,
+            "9": 7,
+            "10": 8
+        }
+
+        return card_values[self.value]
 
     def description(self) -> str:
         return f"{self.value} of {self.suit}"
@@ -28,6 +30,12 @@ class Card:
             "suit": self.suit,
             "value": self.value
         }
+    
+    @classmethod
+    def from_dict(cls, data: dict):
+        """Recreate a Card object from database data."""
+        return cls(data["suit"], data["value"])
+
 
 
 class Deck:

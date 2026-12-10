@@ -96,3 +96,92 @@ input {
     text-align: center;
     font-size: 22px;
 }
+
+
+.warning {
+    color: red;
+    font-weight: bold;
+    background-color: #ffe6e6;
+    padding: 10px;
+    border-radius: 5px;
+}
+
+
+.trick-notification {
+    position: fixed;
+    top: 20%;
+    left: 50%;
+    transform: translateX(-50%);
+    background-color: #222;
+    color: white;
+    padding: 25px 40px;
+    border-radius: 12px;
+    font-size: 24px;
+    font-weight: bold;
+    text-align: center;
+    z-index: 1000;
+    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.3);
+}
+
+/* PLAYER'S HAND */
+
+.hand-cards {
+    display: flex;
+    justify-content: center;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin: 20px 0 40px;
+}
+
+.hand-card-form {
+    margin: 0;
+}
+
+.card-button {
+    background: none;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+}
+
+.card-button:hover {
+    background: none;
+    transform: translateY(-12px);
+}
+
+.playing-card {
+    width: 110px;
+    height: auto;
+    display: block;
+}
+
+
+/* CARDS ON THE TABLE */
+
+.played-cards {
+    min-height: 190px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    margin: 30px auto;
+    padding: 20px;
+}
+
+.played-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    margin-left: -45px;
+    position: relative;
+}
+
+.played-card:first-child {
+    margin-left: 0;
+}
+
+.played-card span {
+    margin-top: 5px;
+    font-weight: bold;
+    font-size: 14px;
+}

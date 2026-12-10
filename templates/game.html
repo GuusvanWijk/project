@@ -1,65 +1,152 @@
 
 <!DOCTYPE html>
 <html>
-    <head>
-        <title>Taupen - Game</title>
-        <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-    </head>
+<head>
+    <title>Taupen - Game</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
 
-    <body
-        data-game-code="{{ game.game_code }}"
-        data-player-id="{{ player.id }}"
-        data-page="game"
-    >
+<body
+    data-game-code="{{ game.game_code }}"
+    data-player-id="{{ player.id }}"
+    data-page="game"
+>
 
-        <div class="container">
+    <h1>
+        <a href="/" onclick="return confirm('Are you sure you want to return to the home screen? Your current game will be lost.')">
+            TAUPEN
+        </a>
+    </h1>
 
-            <h1>
-                <a href="/" onclick="return confirm('Are you sure you want to return to the home screen? Your current game will be lost.')">
-                    TAUPEN
-                </a>
-            </h1>
+    
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
 
-            <h2>Welcome {{ player.name }}!</h2>
+            {% if category == "trick-winner" %}
 
-            <h3>Your cards:</h3>
+                <div id="trick-notification" class="trick-notification">
+                    🏆 {{ message }}
+                </div>
 
-            <div class="cards-section">
-                {% for card in cards %}
-                    <div class="card">
-                        {{ card.value }} of {{ card.suit }}
+            {% else %}
+
+                <p class="{{ category }}">{{ message }}</p>
+
+            {% endif %}
+
+        {% endfor %}
+    {% endwith %}
+
+
+    {% if game.status == "finished" %}
+
+        <h2>Game over!</h2>
+        <h3>{{ winner.name }} is the Toepkoning!</h3>
+
+    {% else %}
+
+        <h2>Welcome {{ player.name }}!</h2>
+
+        <p>Round: {{ game.round_number }}</p>
+        <p>Trick: {{ game.trick_number }} of 4</p>
+
+        {% if is_my_turn %}
+            <h3>It is your turn!</h3>
+        {% else %}
+            <h3>Waiting for another player...</h3>
+        {% endif %}
+
+        <h3>Your cards:</h3>
+
+        <div class="hand-cards">
+
+            {% for card in cards %}
+
+                {% if is_my_turn %}
+
+                    <form method="POST"
+                        action="{{ url_for('play_card',
+                        game_code=game.game_code,
+                        card_index=loop.index0) }}"
+                        class="hand-card-form">
+
+                        <button type="submit" class="card-button">
+
+                            <img
+                                src="{{ url_for('static', filename='cards/' ~ (card | card_image)) }}"
+                                alt="{{ card.value }} of {{ card.suit }}"
+                                class="playing-card"
+                            >
+
+                        </button>
+
+                    </form>
+
+                {% else %}
+
+                    <div class="hand-card">
+
+                        <img
+                            src="{{ url_for('static', filename='cards/' ~ (card | card_image)) }}"
+                            alt="{{ card.value }} of {{ card.suit }}"
+                            class="playing-card"
+                        >
+
                     </div>
-                {% endfor %}
-            </div>
 
-            <div class="players-section">
+                {% endif %}
 
-                <h2>Players in this game</h2>
-
-                <ul id="player-list">
-                    {% for game_player in game.players %}
-                        <li data-player-id="{{ game_player.id }}">
-
-                            {{ game_player.name }}
-
-                            {% if game_player.id == player.id %}
-                                (You)
-                            {% endif %}
-
-                            {% if game_player.is_host %}
-                                (Host)
-                            {% endif %}
-
-                        </li>
-                    {% endfor %}
-                </ul>
-
-            </div>
+            {% endfor %}
 
         </div>
 
-        <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
-        <script src="{{ url_for('static', filename='socket.js') }}"></script>
 
-    </body>
+        <h3>Cards on the table:</h3>
+
+        <div id="played-cards" class="played-cards">
+
+            {% if game.table_cards %}
+
+                {% for card in game.table_cards %}
+
+                    <div class="played-card">
+
+                        <img
+                            src="{{ url_for('static', filename='cards/' ~ (card | card_image)) }}"
+                            alt="{{ card.value }} of {{ card.suit }}"
+                            class="playing-card"
+                        >
+
+                        <span>{{ card.player_name }}</span>
+
+                    </div>
+
+                {% endfor %}
+
+            {% else %}
+
+                <p id="empty-table-message">No cards played yet.</p>
+
+            {% endif %}
+
+        </div>
+
+        <h3>Players:</h3>
+
+        {% for p in game.players %}
+            <p>
+                {{ p.name }} — {{ p.penalty_points }} penalty points
+
+                {% if p.is_eliminated %}
+                    (Eliminated)
+                {% endif %}
+            </p>
+        {% endfor %}
+
+    {% endif %}
+
+    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+    <script src="{{ url_for('static', filename='socket.js') }}"></script>
+
+</body>
 </html>
