@@ -1,128 +1,351 @@
-
 import secrets
 import string
 import random
 
 from flask import Flask, render_template, request
 from flask import abort, session, redirect, url_for, flash
+from flask_socketio import SocketIO, join_room
+from sqlalchemy import inspect, text
 
 from models import db, Game, Player
 from cards import Deck, Card
 
-from flask_socketio import SocketIO, join_room
-
 
 app = Flask(__name__)
-
-app.secret_key = "your-secret-key"
-
+app.secret_key = "replace-this-with-a-long-random-secret-key"
 socketio = SocketIO(app)
 
 app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///taupen.db"
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
-
 db.init_app(app)
 
-# Convert a card's value and suit into its PNG filename
+
 @app.template_filter("card_image")
 def card_image(card):
-
     value = str(card["value"]).upper()
     suit = str(card["suit"]).upper()
 
-    # Convert card values into the filename format
     value_names = {
-        "10": "T",
-        "ACE": "A",
-        "JACK": "J",
-        "QUEEN": "Q",
-        "KING": "K"
+        "10": "T", "ACE": "A", "JACK": "J",
+        "QUEEN": "Q", "KING": "K"
     }
-
-    # Convert suit names into the filename format
     suit_names = {
-        "SPADES": "S",
-        "SPADE": "S",
-        "CLUBS": "C",
-        "CLUB": "C",
-        "HEARTS": "H",
-        "HEART": "H",
-        "DIAMONDS": "D",
-        "DIAMOND": "D",
-        "♠": "S",
-        "♣": "C",
-        "♥": "H",
-        "♦": "D"
+        "SPADES": "S", "SPADE": "S", "CLUBS": "C", "CLUB": "C",
+        "HEARTS": "H", "HEART": "H", "DIAMONDS": "D", "DIAMOND": "D",
+        "♠": "S", "♣": "C", "♥": "H", "♦": "D"
     }
+    return f"{value_names.get(value, value)}{suit_names.get(suit, suit)}@3x.png"
 
-    value = value_names.get(value, value)
-    suit = suit_names.get(suit, suit)
-
-    return f"{value}{suit}@3x.png"
 
 with app.app_context():
     db.create_all()
 
+    game_columns = {
+        column["name"]
+        for column in inspect(db.engine).get_columns("game")
+    }
 
-# the homepage
+    if "dirty_wash_votes" not in game_columns:
+        db.session.execute(
+            text("ALTER TABLE game ADD COLUMN dirty_wash_votes JSON")
+        )
+
+    if "dirty_wash_done_ids" not in game_columns:
+        db.session.execute(
+            text("ALTER TABLE game ADD COLUMN dirty_wash_done_ids JSON")
+        )
+
+    db.session.commit()
+
+
+# ---------------------------------------------------------------------
+# Shared helpers
+# ---------------------------------------------------------------------
+
+def get_player_for_game(game_code, access_token):
+    game = Game.query.filter_by(game_code=game_code).first_or_404()
+    player = Player.query.filter_by(
+        game_id=game.id, access_token=access_token
+    ).first()
+    if player is None:
+        abort(403)
+    return game, player
+
+
+def active_players(game):
+    return [p for p in game.players if not p.is_eliminated]
+
+
+def round_players(game):
+    folded = set(game.round_folded_ids or [])
+    return [
+        p for p in game.players
+        if not p.is_eliminated and p.id not in folded
+    ]
+
+
+def next_player_after(game, player_id, candidates):
+    if not candidates:
+        return None
+    all_players = list(game.players)
+    start = next(
+        (i for i, p in enumerate(all_players) if p.id == player_id),
+        -1
+    )
+    candidate_ids = {p.id for p in candidates}
+    for step in range(1, len(all_players) + 1):
+        candidate = all_players[(start + step) % len(all_players)]
+        if candidate.id in candidate_ids:
+            return candidate
+    return None
+
+
+def next_toep_responder(game):
+    candidates = round_players(game)
+    responses = game.toep_responses or {}
+    raiser_id = game.toep_last_player_id
+    if not candidates or raiser_id is None:
+        return None
+
+    all_players = list(game.players)
+    start = next(
+        (i for i, p in enumerate(all_players) if p.id == raiser_id),
+        -1
+    )
+    candidate_ids = {p.id for p in candidates}
+
+    for step in range(1, len(all_players) + 1):
+        candidate = all_players[(start + step) % len(all_players)]
+        if (
+            candidate.id in candidate_ids
+            and str(candidate.id) not in responses
+        ):
+            return candidate
+    return None
+
+
+def award_points(player, points):
+    player.penalty_points += points
+    if player.penalty_points >= 15:
+        player.is_eliminated = True
+
+
+def reset_toep_state(game):
+    game.toep_level = 0
+    game.toep_last_player_id = None
+    game.toep_responder_id = None
+    game.toep_responses = {}
+    game.toep_joined_ids = []
+    game.round_folded_ids = []
+
+
+def dirty_wash_is_valid(cards):
+    values = [card["value"] for card in (cards or [])]
+    picture_cards = sum(value in ("J", "Q", "K") for value in values)
+    has_seven = "7" in values
+    return (picture_cards >= 3 and has_seven) or picture_cards == 4
+
+
+def resolve_dirty_wash_claim(game, claimant):
+    """Resolve a claim after every other active player has voted."""
+    votes = dict(game.dirty_wash_votes or {})
+    done_ids = list(game.dirty_wash_done_ids or [])
+
+    checkers = [
+        player for player in active_players(game)
+        if player.id != claimant.id
+        and votes.get(str(player.id)) == "check"
+    ]
+
+    # Nobody checked: claimant gets four new cards.
+    if not checkers:
+        pile = list(game.draw_pile or [])
+        pile.extend(claimant.cards or [])
+        random.shuffle(pile)
+
+        if len(pile) >= 4:
+            claimant.cards = [pile.pop() for _ in range(4)]
+            game.draw_pile = pile
+            claimant.dirty_wash_exposed = False
+
+            # New cards mean the claimant can make a new choice.
+            if claimant.id in done_ids:
+                done_ids.remove(claimant.id)
+
+            game.dirty_wash_done_ids = done_ids
+
+            message = (
+                f"Nobody checked {claimant.name}'s vuile-was claim. "
+                f"{claimant.name} receives four new cards and can choose again."
+            )
+        else:
+            message = "There are not enough cards left to exchange this hand."
+
+    # At least one player checked: evaluate the claim.
+    elif dirty_wash_is_valid(claimant.cards):
+        for checker in checkers:
+            award_points(checker, 1)
+
+        pile = list(game.draw_pile or [])
+        pile.extend(claimant.cards or [])
+        random.shuffle(pile)
+
+        if len(pile) >= 4:
+            claimant.cards = [pile.pop() for _ in range(4)]
+            game.draw_pile = pile
+            claimant.dirty_wash_exposed = False
+
+            # New cards mean the claimant can make a new choice.
+            if claimant.id in done_ids:
+                done_ids.remove(claimant.id)
+
+            game.dirty_wash_done_ids = done_ids
+
+            message = (
+                f"{claimant.name}'s vuile-was claim was valid. "
+                f"{len(checkers)} checker(s) receive 1 penalty point. "
+                f"{claimant.name} receives four new cards and can choose again."
+            )
+        else:
+            message = "There are not enough cards left to exchange this hand."
+
+    else:
+        award_points(claimant, 1)
+        claimant.dirty_wash_exposed = True
+
+        # The claimant keeps the same cards, so remains locked.
+        message = (
+            f"{claimant.name}'s vuile-was claim was false. "
+            "The claimant receives 1 penalty point and must keep the cards face up."
+        )
+
+    game.dirty_wash_claimant_id = None
+    game.dirty_wash_votes = {}
+
+    return message
+
+
+def all_dirty_wash_choices_made(game):
+    active = active_players(game)
+    done_ids = set(game.dirty_wash_done_ids or [])
+
+    return bool(active) and all(
+        player.id in done_ids for player in active
+    )
+
+
+def make_new_deal(players):
+    deck = Deck()
+    deck.shuffle()
+    hands = deck.deal_cards(len(players))
+    for player, hand in zip(players, hands):
+        player.cards = [card.to_dict() for card in hand]
+        player.dirty_wash_exposed = False
+    return [card.to_dict() for card in deck.deck]
+
+
+def begin_playing_round(game):
+    game.round_phase = "playing"
+    game.trick_number = 1
+    game.table_cards = []
+    game.lead_suit = None
+    game.current_player_id = game.current_player_id or game.dealer_id
+    db.session.commit()
+    socketio.emit("game_updated", to=game.game_code)
+
+
+def finish_round(game, round_winner, final_card=None):
+    # A folded player has already received the penalty for passing.
+    # Remaining players who lose receive 1 normally, or stake + 1 after a Toep.
+    remaining_in_round = round_players(game)
+    base_penalty = (game.toep_level + 1) if game.toep_level else 1
+
+    for player in remaining_in_round:
+        if player.id != round_winner.id:
+            award_points(player, base_penalty)
+
+    # Optional rule: winning the fourth trick with a Jack gives every
+    # player who is still in the match one additional penalty point.
+    if final_card and final_card["value"] == "J":
+        for player in game.players:
+            if not player.is_eliminated:
+                award_points(player, 1)
+
+    survivors = active_players(game)
+    if len(survivors) <= 1:
+        game.status = "finished"
+        game.winner_id = survivors[0].id if survivors else round_winner.id
+        game.round_phase = "finished"
+        db.session.commit()
+        socketio.emit("game_updated", to=game.game_code)
+        return
+
+    old_dealer = next(
+        (p for p in game.players if p.id == game.dealer_id),
+        None
+    )
+    next_dealer = next_player_after(game, old_dealer.id, survivors) if old_dealer else survivors[0]
+    first_player = next_player_after(game, next_dealer.id, survivors)
+
+    draw_pile = make_new_deal(survivors)
+    game.draw_pile = draw_pile
+    game.dealer_id = next_dealer.id
+    game.current_player_id = first_player.id if first_player else next_dealer.id
+    game.round_number += 1
+    game.trick_number = 1
+    game.lead_suit = None
+    game.table_cards = []
+    game.round_phase = "dirty_wash" if len(survivors) <= 5 else "playing"
+    game.dirty_wash_claimant_id = None
+    game.dirty_wash_votes = {}
+    game.dirty_wash_done_ids = []
+    reset_toep_state(game)
+
+    db.session.commit()
+    socketio.emit("game_updated", to=game.game_code)
+
+
+# ---------------------------------------------------------------------
+# Homepage and separate manual score counter
+# ---------------------------------------------------------------------
+
 @app.route("/")
 def index():
     return render_template("index.html")
 
 
-# to create a new counting game and fill in the names for the game
 @app.route("/count-points", methods=["GET", "POST"])
 def count_points():
-
     if request.method == "POST":
-
         players = request.form.getlist("players")
-
         if request.form.get("action") == "add":
             players.append("")
-
         else:
-            players = [player.strip() for player in players if player.strip()]
-
+            players = [name.strip() for name in players if name.strip()]
             if len(players) < 2:
                 return render_template(
                     "count_points.html",
                     players=request.form.getlist("players"),
                     error="You need at least 2 players."
                 )
-
-            if len(players) != len(set(player.lower() for player in players)):
+            if len(players) != len(set(name.lower() for name in players)):
                 return render_template(
-                    "count_points.html",
-                    players=players,
+                    "count_points.html", players=players,
                     error="Every player needs a different name."
                 )
-
             session["players"] = [
-                {"name": player, "score": 0}
-                for player in players
+                {"name": name, "score": 0} for name in players
             ]
-
             session["match_scores"] = [0] * len(players)
-
             return redirect(url_for("points"))
-
     else:
         players = ["", ""]
-
-    return render_template(
-        "count_points.html",
-        players=players,
-        error=None
-    )
+    return render_template("count_points.html", players=players, error=None)
 
 
-## to get the start of the points tracker page
 @app.route("/points")
 def points():
-
     players = session.get("players", [])
-
     return render_template(
         "points.html",
         players=players,
@@ -132,560 +355,598 @@ def points():
     )
 
 
-## to add and subtract points and set winner if point == 11
 @app.route("/points/change/<int:player_id>/<string:change>", methods=["POST"])
 def change_points(player_id, change):
-
     players = session.get("players", [])
-
     if session.get("loser"):
         return redirect(url_for("points"))
 
     if 0 <= player_id < len(players):
-
         if change == "add":
             players[player_id]["score"] += 1
-
         elif change == "subtract" and players[player_id]["score"] > 0:
             players[player_id]["score"] -= 1
 
         if players[player_id]["score"] == 11:
-
             session["loser"] = players[player_id]["name"]
-
             session["winners"] = [
-                player["name"]
-                for i, player in enumerate(players)
-                if i != player_id
+                p["name"] for i, p in enumerate(players) if i != player_id
             ]
-
             match_scores = session.get("match_scores", [0] * len(players))
-
             for i in range(len(players)):
                 if i != player_id:
                     match_scores[i] += 1
-
             session["match_scores"] = match_scores
 
         session["players"] = players
-
     return redirect(url_for("points"))
 
 
-# to create new game with same players and remember winners
 @app.route("/restart-game", methods=["POST"])
 def restart_game():
-
     players = session.get("players", [])
-
     for player in players:
         player["score"] = 0
-
     session["players"] = players
-
     session.pop("loser", None)
     session.pop("winners", None)
-
     return redirect(url_for("points"))
 
 
-## to create completely new game after win/lose
 @app.route("/new-game", methods=["POST"])
 def new_game():
-
     session.clear()
-
     return redirect(url_for("count_points"))
 
 
-# for creating a new lobby redirects immediately to the lobby
+# ---------------------------------------------------------------------
+# Lobby. Multiplayer identity uses a unique token per player, not the
+# browser session, so multiple tabs in one browser can test separately.
+# ---------------------------------------------------------------------
+
 @app.route("/create-game", methods=["GET", "POST"])
 def create_game():
-
     if request.method == "POST":
-
         name = request.form.get("name", "").strip()
-
         if not name:
-            return render_template("create_game.html", error="Please enter your name.")
+            return render_template(
+                "create_game.html", error="Please enter your name."
+            )
 
         characters = string.ascii_uppercase + string.digits
-
-        game_code = ""
-
-        for i in range(4):
-            game_code += secrets.choice(characters)
-
-        while Game.query.filter_by(game_code=game_code).first() is not None:
-
-            game_code = ""
-
-            for i in range(4):
-                game_code += secrets.choice(characters)
+        game_code = "".join(secrets.choice(characters) for _ in range(4))
+        while Game.query.filter_by(game_code=game_code).first():
+            game_code = "".join(secrets.choice(characters) for _ in range(4))
 
         game = Game(game_code=game_code)
-
         host = Player(name=name, is_host=True)
-
         game.players.append(host)
-
         db.session.add(game)
         db.session.commit()
 
-        session["player_id"] = host.id
-
-        return redirect(url_for("lobby", game_code=game_code))
-
+        return redirect(url_for(
+            "lobby", game_code=game_code, access_token=host.access_token
+        ))
     return render_template("create_game.html")
 
 
-# the lobby renders lobby.html with game
-@app.route("/lobby/<game_code>")
-def lobby(game_code):
-
-    game = Game.query.filter_by(game_code=game_code).first()
-
-    if game is None:
-        return "Game not found", 404
-
-    return render_template(
-        "lobby.html",
-        game=game
-    )
+@app.route("/lobby/<game_code>/<access_token>")
+def lobby(game_code, access_token):
+    game, player = get_player_for_game(game_code, access_token)
+    return render_template("lobby.html", game=game, player=player)
 
 
-## joins the game with some checks
 @app.route("/join-game", methods=["GET", "POST"])
 def join_game():
-
     if request.method == "POST":
-
         name = request.form.get("name", "").strip()
         game_code = request.form.get("game_code", "").strip().upper()
 
         if not name:
             return render_template("join_game.html", error="Please enter your name.")
-
         if len(game_code) != 4:
-            return render_template("join_game.html", error="The game code must contain 4 characters.")
-
-        game = Game.query.filter_by(game_code=game_code).first()
-
-        if game is None:
-            return render_template("join_game.html", error="Game not found. Please check the code.")
-
-        if game.status != "waiting":
             return render_template(
                 "join_game.html",
-                error="This game has already started."
+                error="The game code must contain 4 characters."
             )
 
-        # Maximum of 6 players, including the host
+        game = Game.query.filter_by(game_code=game_code).first()
+        if game is None:
+            return render_template(
+                "join_game.html", error="Game not found. Please check the code."
+            )
+        if game.status != "waiting":
+            return render_template(
+                "join_game.html", error="This game has already started."
+            )
         if len(game.players) >= 6:
             return render_template(
                 "join_game.html",
                 error="This game is full. Maximum 6 players allowed."
             )
+        if any(p.name.lower() == name.lower() for p in game.players):
+            return render_template(
+                "join_game.html", error="That name is already being used."
+            )
 
         player = Player(name=name, is_host=False)
-
         game.players.append(player)
-
         db.session.commit()
-
-        session["player_id"] = player.id
 
         socketio.emit(
             "players_updated",
             {
                 "players": [
-                    {
-                        "id": p.id,
-                        "name": p.name,
-                        "is_host": p.is_host
-                    }
+                    {"id": p.id, "name": p.name, "is_host": p.is_host}
                     for p in game.players
                 ],
                 "player_count": len(game.players),
-                "host_id": next(
-                    (p.id for p in game.players if p.is_host),
-                    None
-                )
+                "host_id": next((p.id for p in game.players if p.is_host), None)
             },
             to=game_code
         )
-
-        return redirect(url_for("lobby", game_code=game_code))
-
+        return redirect(url_for(
+            "lobby", game_code=game_code, access_token=player.access_token
+        ))
     return render_template("join_game.html")
 
 
-# checks to start the game and adds a hand to each player
-# also starts the game and deals the first round
-@app.route("/start-game/<game_code>", methods=["POST"])
-def start_game(game_code):
+@app.route("/start-game/<game_code>/<access_token>", methods=["POST"])
+def start_game(game_code, access_token):
+    game, player = get_player_for_game(game_code, access_token)
 
-    game = Game.query.filter_by(game_code=game_code).first_or_404()
-
-    player_id = session.get("player_id")
-    player = db.session.get(Player, player_id)
-
-    if player is None or player.game_id != game.id:
-        abort(403)
-
-    # Only the host can start the game
     if not player.is_host:
         abort(403)
-
     if game.status != "waiting":
-        return redirect(url_for("game", game_code=game_code))
+        return redirect(url_for(
+            "game", game_code=game_code, access_token=access_token
+        ))
 
-    active_players = [
-        p for p in game.players
-        if not p.is_eliminated
-    ]
+    players = active_players(game)
+    if not 2 <= len(players) <= 6:
+        flash("A game needs between 2 and 6 players.", "warning")
+        return redirect(url_for(
+            "lobby", game_code=game_code, access_token=access_token
+        ))
 
-    if len(active_players) < 2:
-        return redirect(url_for("lobby", game_code=game_code))
+    dealer = random.choice(players)
+    first_player = next_player_after(game, dealer.id, players)
+    draw_pile = make_new_deal(players)
 
-    # Randomly select the first dealer
-    dealer = random.choice(active_players)
-
-    # The player to the dealer's left starts
-    dealer_index = active_players.index(dealer)
-    first_player_index = (dealer_index + 1) % len(active_players)
-    first_player = active_players[first_player_index]
-
-    # Create and shuffle the deck
-    deck = Deck()
-    deck.shuffle()
-
-    hands = deck.deal_cards(len(active_players))
-
-    # Give each player four cards
-    for current_player, hand in zip(active_players, hands):
-        current_player.cards = [card.to_dict() for card in hand]
-
-    # Save the initial game state
     game.dealer_id = dealer.id
-    game.current_player_id = first_player.id
+    game.current_player_id = first_player.id if first_player else dealer.id
     game.round_number = 1
     game.trick_number = 1
     game.lead_suit = None
     game.table_cards = []
-    game.toep_level = 0
+    game.draw_pile = draw_pile
     game.status = "playing"
+    game.round_phase = "dirty_wash" if len(players) <= 5 else "playing"
+    game.dirty_wash_claimant_id = None
+    game.dirty_wash_votes = {}
+    game.dirty_wash_done_ids = []
+    reset_toep_state(game)
 
     db.session.commit()
-
     socketio.emit("game_started", to=game_code)
+    return redirect(url_for(
+        "game", game_code=game_code, access_token=access_token
+    ))
 
-    return redirect(url_for("game", game_code=game_code))
 
+# ---------------------------------------------------------------------
+# Game page and vuile-was actions
+# ---------------------------------------------------------------------
 
-## the game starts here
-@app.route("/game/<game_code>")
-def game(game_code):
+@app.route("/game/<game_code>/<access_token>")
+def game(game_code, access_token):
+    game, player = get_player_for_game(game_code, access_token)
+    winner = db.session.get(Player, game.winner_id) if game.winner_id else None
 
-    game = Game.query.filter_by(game_code=game_code).first_or_404()
+    folded_ids = game.round_folded_ids or []
+    can_play = (
+        game.status == "playing"
+        and game.round_phase == "playing"
+        and game.current_player_id == player.id
+        and player.id not in folded_ids
+        and not player.is_eliminated
+        and game.toep_responder_id is None
+    )
+    active_count = len(active_players(game))
+    
+    dirty_wash_votes = game.dirty_wash_votes or {}
+    dirty_wash_done_ids = game.dirty_wash_done_ids or []
+    my_dirty_wash_vote = dirty_wash_votes.get(str(player.id))
 
-    player_id = session.get("player_id")
-    player = db.session.get(Player, player_id)
+    can_dirty_wash = (
+        game.round_phase == "dirty_wash"
+        and active_count <= 5
+        and not player.is_eliminated
+        and game.dirty_wash_claimant_id is None
+        and player.id not in dirty_wash_done_ids
+    )
 
-    if player is None or player.game_id != game.id:
-        abort(403)
-
-    cards = player.cards or []
-
-    winner = None
-    if game.winner_id is not None:
-        winner = db.session.get(Player, game.winner_id)
+    can_claim_dirty_wash = can_dirty_wash and not player.dirty_wash_exposed
+    can_vote_dirty_wash = (
+        game.round_phase == "dirty_wash"
+        and game.dirty_wash_claimant_id is not None
+        and game.dirty_wash_claimant_id != player.id
+        and not player.is_eliminated
+        and str(player.id) not in dirty_wash_votes
+    )
+    claim_player = (
+        db.session.get(Player, game.dirty_wash_claimant_id)
+        if game.dirty_wash_claimant_id else None
+    )
+    is_toep_responder = game.toep_responder_id == player.id
+    joined_ids = game.toep_joined_ids or []
+    can_overtoep = (
+        game.toep_level > 0
+        and player.id in joined_ids
+        and player.id != game.toep_last_player_id
+        and player.id not in folded_ids
+        and not player.is_eliminated
+        and (
+            game.toep_responder_id is None
+            or is_toep_responder
+        )
+    )
+    can_toep = (
+        game.status == "playing"
+        and game.round_phase == "playing"
+        and game.current_player_id == player.id
+        and game.toep_level == 0
+        and game.toep_responder_id is None
+        and len(game.table_cards or []) < len(round_players(game))
+        and player.id not in folded_ids
+        and not player.is_eliminated
+    )
+    toep_player = (
+        db.session.get(Player, game.toep_last_player_id)
+        if game.toep_last_player_id else None
+    )
 
     return render_template(
         "game.html",
         game=game,
         player=player,
-        cards=cards,
+        cards=player.cards or [],
         winner=winner,
-        is_my_turn=(game.current_player_id == player.id)
+        is_my_turn=can_play,
+        can_play=can_play,
+        can_toep=can_toep,
+        can_overtoep=can_overtoep,
+        is_toep_responder=is_toep_responder,
+        can_dirty_wash=can_dirty_wash,
+        can_claim_dirty_wash=can_claim_dirty_wash,
+        can_vote_dirty_wash=can_vote_dirty_wash,
+        my_dirty_wash_vote=my_dirty_wash_vote,
+        dirty_wash_votes=dirty_wash_votes,
+        claim_player=claim_player,
+        toep_player=toep_player,
+        is_host=player.is_host,
+        access_token=access_token
     )
 
-## the game waits each tric/round so it is readable 
-def complete_trick_after_delay(game_code):
 
-    # Wait 3 seconds so everyone can read the notification
-    socketio.sleep(2)
+@app.route("/dirty-wash/<game_code>/<access_token>/<action>", methods=["POST"])
+def dirty_wash_action(game_code, access_token, action):
+    game, player = get_player_for_game(game_code, access_token)
 
-    with app.app_context():
+    if game.status != "playing" or game.round_phase != "dirty_wash":
+        return redirect(url_for("game", game_code=game_code, access_token=access_token))
 
-        game = Game.query.filter_by(game_code=game_code).first()
+    active = active_players(game)
+    if len(active) > 5:
+        game.round_phase = "playing"
+        db.session.commit()
+        socketio.emit("game_updated", to=game_code)
+        return redirect(url_for("game", game_code=game_code, access_token=access_token))
 
-        if game is None or game.status != "playing":
-            return
+    if player not in active:
+        abort(403)
 
-        active_players = [
-            p for p in game.players
-            if not p.is_eliminated
-        ]
+    claimant = (
+        db.session.get(Player, game.dirty_wash_claimant_id)
+        if game.dirty_wash_claimant_id else None
+    )
+    votes = dict(game.dirty_wash_votes or {})
+    done_ids = list(game.dirty_wash_done_ids or [])
 
-        table_cards = list(game.table_cards or [])
+    if action == "claim":
+        if (
+            claimant is not None
+            or player.dirty_wash_exposed
+            or player.id in done_ids
+        ):
+            abort(403)
 
-        # Make sure everyone has played
-        if len(table_cards) != len(active_players):
-            return
+        game.dirty_wash_claimant_id = player.id
 
-        # Determine the winner of the trick
-        cards_of_lead_suit = [
-            card for card in table_cards
-            if card["suit"] == game.lead_suit
-        ]
+        # The claimant has now used their choice for these cards.
+        done_ids.append(player.id)
+        game.dirty_wash_done_ids = done_ids
 
-        winning_card = max(
-            cards_of_lead_suit,
-            key=lambda card: Card.from_dict(card).get_value()
+        # These votes are only for checking this particular claim.
+        game.dirty_wash_votes = {}
+
+        flash(
+            f"{player.name} claims vuile was. "
+            "The other players must choose whether to check it."
         )
 
-        trick_winner = db.session.get(
-            Player,
-            winning_card["player_id"]
-        )
+    elif action in ("check", "trust"):
+        if claimant is None or claimant.id == player.id:
+            abort(403)
+        if str(player.id) in votes:
+            abort(403)
 
-        # If this wasn't the last trick of the round
-        if game.trick_number < 4:
+        votes[str(player.id)] = action
+        game.dirty_wash_votes = votes
 
-            game.trick_number += 1
-            game.current_player_id = trick_winner.id
-            game.table_cards = []
-            game.lead_suit = None
+        other_players = [p for p in active if p.id != claimant.id]
+        if all(str(p.id) in votes for p in other_players):
+            message = resolve_dirty_wash_claim(game, claimant)
+            flash(message)
+
+    elif action == "geen":
+        if claimant is not None or player.id in done_ids:
+            abort(403)
+
+        done_ids.append(player.id)
+        game.dirty_wash_done_ids = done_ids
+
+        votes[str(player.id)] = "geen"
+        game.dirty_wash_votes = votes
+
+        if all_dirty_wash_choices_made(game):
+            game.round_phase = "playing"
+            flash("Everyone chose Geen vuile was. The round begins!")
+
+    else:
+        abort(404)
+
+    survivors = active_players(game)
+    if len(survivors) <= 1:
+        game.status = "finished"
+        game.winner_id = survivors[0].id if survivors else None
+        game.round_phase = "finished"
+
+    db.session.commit()
+    socketio.emit("game_updated", to=game_code)
+    return redirect(url_for("game", game_code=game_code, access_token=access_token))
+
+
+# ---------------------------------------------------------------------
+# Toepen actions
+# ---------------------------------------------------------------------
+
+@app.route("/toep/<game_code>/<access_token>/<action>", methods=["POST"])
+def toep_action(game_code, access_token, action):
+    game, player = get_player_for_game(game_code, access_token)
+
+    if (
+        game.status != "playing"
+        or game.round_phase != "playing"
+        or player.is_eliminated
+        or player.id in (game.round_folded_ids or [])
+    ):
+        abort(403)
+
+    if action == "toep":
+        if (
+            game.toep_level != 0
+            or game.toep_responder_id is not None
+            or game.current_player_id != player.id
+            or len(game.table_cards or []) >= len(round_players(game))
+        ):
+            abort(403)
+        game.toep_level = 1
+        game.toep_last_player_id = player.id
+        game.toep_joined_ids = [player.id]
+        game.toep_responses = {str(player.id): "toep"}
+        game.toep_responder_id = None
+        next_responder = next_toep_responder(game)
+        game.toep_responder_id = next_responder.id if next_responder else None
+
+    elif action in ("go", "pass", "overtoep"):
+        if game.toep_level == 0:
+            abort(403)
+
+        # A player may overtoep at any time after joining the current toep.
+        if action == "overtoep":
+            if (
+                player.id not in (game.toep_joined_ids or [])
+                or player.id == game.toep_last_player_id
+                or (
+                    game.toep_responder_id is not None
+                    and game.toep_responder_id != player.id
+                )
+                or (
+                    game.toep_responder_id is None
+                    and game.current_player_id != player.id
+                )
+            ):
+                abort(403)
+            game.toep_level += 1
+            game.toep_last_player_id = player.id
+            game.toep_responses = {str(player.id): "overtoep"}
+            joined = list(game.toep_joined_ids or [])
+            if player.id not in joined:
+                joined.append(player.id)
+            game.toep_joined_ids = joined
+            next_responder = next_toep_responder(game)
+            game.toep_responder_id = next_responder.id if next_responder else None
 
         else:
+            if game.toep_responder_id != player.id:
+                abort(403)
+            responses = dict(game.toep_responses or {})
+            responses[str(player.id)] = action
+            game.toep_responses = responses
 
-            # End of round: everyone except the winner
-            # receives one penalty point
-            for p in active_players:
-
-                if p.id != trick_winner.id:
-                    p.penalty_points += 1
-
-                if p.penalty_points >= 15:
-                    p.is_eliminated = True
-
-            # Find players still in the game
-            active_players = [
-                p for p in game.players
-                if not p.is_eliminated
-            ]
-
-            # Check whether only one player remains
-            if len(active_players) == 1:
-
-                game.status = "finished"
-                game.winner_id = active_players[0].id
-
+            if action == "go":
+                joined = list(game.toep_joined_ids or [])
+                if player.id not in joined:
+                    joined.append(player.id)
+                game.toep_joined_ids = joined
             else:
+                award_points(player, game.toep_level)
+                folded = list(game.round_folded_ids or [])
+                if player.id not in folded:
+                    folded.append(player.id)
+                game.round_folded_ids = folded
 
-                # Find the next dealer clockwise
-                all_players = game.players
-                old_dealer = db.session.get(
-                    Player,
-                    game.dealer_id
-                )
+                remaining_after_pass = round_players(game)
+                if (
+                    game.current_player_id == player.id
+                    and remaining_after_pass
+                ):
+                    next_card_player = next_player_after(
+                        game, player.id, remaining_after_pass
+                    )
+                    if next_card_player:
+                        game.current_player_id = next_card_player.id
 
-                old_dealer_index = all_players.index(old_dealer)
+            next_responder = next_toep_responder(game)
+            game.toep_responder_id = next_responder.id if next_responder else None
 
-                next_dealer = None
+    else:
+        abort(404)
 
-                for step in range(1, len(all_players) + 1):
-
-                    candidate = all_players[
-                        (old_dealer_index + step) % len(all_players)
-                    ]
-
-                    if not candidate.is_eliminated:
-                        next_dealer = candidate
-                        break
-
-                # The player to the dealer's left starts
-                dealer_index = active_players.index(next_dealer)
-
-                first_player_index = (
-                    dealer_index + 1
-                ) % len(active_players)
-
-                first_player = active_players[first_player_index]
-
-                # Deal a new round
-                deck = Deck()
-                deck.shuffle()
-
-                hands = deck.deal_cards(len(active_players))
-
-                for p, hand in zip(active_players, hands):
-                    p.cards = [card.to_dict() for card in hand]
-
-                game.dealer_id = next_dealer.id
-                game.current_player_id = first_player.id
-                game.round_number += 1
-                game.trick_number = 1
-                game.lead_suit = None
-                game.table_cards = []
-                game.toep_level = 0
-
+    # If only one player remains in the round, that player wins immediately.
+    remaining = round_players(game)
+    if len(remaining) == 1 and game.toep_level > 0:
+        game.toep_responder_id = None
         db.session.commit()
+        finish_round(game, remaining[0])
+        return redirect(url_for("game", game_code=game_code, access_token=access_token))
 
-        # Update everyone's screens
-        socketio.emit("game_updated", to=game_code)
+    db.session.commit()
+    socketio.emit("game_updated", to=game_code)
+    return redirect(url_for("game", game_code=game_code, access_token=access_token))
 
 
-## this is the actual cardgame
-@app.route("/play-card/<game_code>/<int:card_index>", methods=["POST"])
-def play_card(game_code, card_index):
+# ---------------------------------------------------------------------
+# Playing cards and completing tricks
+# ---------------------------------------------------------------------
 
-    game = Game.query.filter_by(game_code=game_code).first_or_404()
+@app.route("/play-card/<game_code>/<access_token>/<int:card_index>", methods=["POST"])
+def play_card(game_code, access_token, card_index):
+    game, player = get_player_for_game(game_code, access_token)
 
-    player_id = session.get("player_id")
-    player = db.session.get(Player, player_id)
+    if game.status != "playing" or game.round_phase != "playing":
+        return redirect(url_for("game", game_code=game_code, access_token=access_token))
 
-    if player is None or player.game_id != game.id:
+    if game.toep_responder_id is not None:
+        flash("Resolve the Toep first before playing a card.", "warning")
+        return redirect(url_for("game", game_code=game_code, access_token=access_token))
+
+    players_in_round = round_players(game)
+    if game.current_player_id != player.id or player not in players_in_round:
         abort(403)
 
-    if game.status != "playing":
-        return redirect(url_for("game", game_code=game_code))
+    if len(game.table_cards or []) >= len(players_in_round):
+        return redirect(url_for("game", game_code=game_code, access_token=access_token))
 
-    active_players = [
-        p for p in game.players
-        if not p.is_eliminated
-    ]
-
-    # Prevent another card from being played
-    # while the trick winner notification is showing
-    if len(game.table_cards or []) >= len(active_players):
-        return redirect(url_for("game", game_code=game_code))
-
-    if game.current_player_id != player.id:
-        abort(403)
-
-    cards = player.cards or []
-
+    cards = list(player.cards or [])
     if card_index < 0 or card_index >= len(cards):
         abort(404)
 
     selected_card = cards[card_index]
-
-    # Check whether the player must follow suit
     if game.lead_suit is not None:
-
-        has_lead_suit = any(
-            card["suit"] == game.lead_suit
-            for card in cards
-        )
-
+        has_lead_suit = any(c["suit"] == game.lead_suit for c in cards)
         if has_lead_suit and selected_card["suit"] != game.lead_suit:
-            flash(
-                "Need to lay the same suit as the trick leader!",
-                "warning"
-            )
-            return redirect(url_for("game", game_code=game_code))
+            flash("You must follow the suit led by the first player!", "warning")
+            return redirect(url_for("game", game_code=game_code, access_token=access_token))
 
-    # Set lead suit with the first card
     if game.lead_suit is None:
         game.lead_suit = selected_card["suit"]
 
-    # Add card to the table
     table_cards = list(game.table_cards or [])
-
     table_cards.append({
         "player_id": player.id,
         "player_name": player.name,
         "suit": selected_card["suit"],
         "value": selected_card["value"]
     })
-
     game.table_cards = table_cards
+    cards.pop(card_index)
+    player.cards = cards
 
-    # Remove played card from player's hand
-    updated_cards = list(player.cards or [])
-    updated_cards.pop(card_index)
-    player.cards = updated_cards
-
-    # Check whether everyone has played
-    if len(table_cards) < len(active_players):
-
-        # Move to next player clockwise
-        current_index = active_players.index(player)
-        next_index = (current_index + 1) % len(active_players)
-
-        game.current_player_id = active_players[next_index].id
-
+    if len(table_cards) < len(players_in_round):
+        next_player = next_player_after(game, player.id, players_in_round)
+        game.current_player_id = next_player.id
         db.session.commit()
-
         socketio.emit("game_updated", to=game_code)
-
     else:
-        # Determine the trick winner
         cards_of_lead_suit = [
-            card for card in table_cards
-            if card["suit"] == game.lead_suit
+            c for c in table_cards if c["suit"] == game.lead_suit
         ]
-
         winning_card = max(
             cards_of_lead_suit,
-            key=lambda card: Card.from_dict(card).get_value()
+            key=lambda c: Card.from_dict(c).get_value()
         )
-
-        trick_winner = db.session.get(
-            Player,
-            winning_card["player_id"]
-        )
-
+        trick_winner = db.session.get(Player, winning_card["player_id"])
         db.session.commit()
 
-        # Show the final played card on everyone's screen
         socketio.emit(
             "card_played",
-            {
-                "player_name": player.name,
-                "image": card_image(selected_card)
-            },
+            {"player_name": player.name, "image": card_image(selected_card)},
             to=game_code
         )
+        socketio.emit("trick_won", {"player_name": trick_winner.name}, to=game_code)
+        socketio.start_background_task(complete_trick_after_delay, game_code)
 
-        # Notify EVERY player who won the trick
-        socketio.emit(
-            "trick_won",
-            {
-                "player_name": trick_winner.name
-            },
-            to=game_code
+    return redirect(url_for("game", game_code=game_code, access_token=access_token))
+
+
+def complete_trick_after_delay(game_code):
+    socketio.sleep(2)
+
+    with app.app_context():
+        game = Game.query.filter_by(game_code=game_code).first()
+        if game is None or game.status != "playing" or game.round_phase != "playing":
+            return
+
+        players_in_round = round_players(game)
+        table_cards = list(game.table_cards or [])
+        if not players_in_round or len(table_cards) != len(players_in_round):
+            return
+
+        cards_of_lead_suit = [
+            c for c in table_cards if c["suit"] == game.lead_suit
+        ]
+        winning_card = max(
+            cards_of_lead_suit,
+            key=lambda c: Card.from_dict(c).get_value()
         )
+        trick_winner = db.session.get(Player, winning_card["player_id"])
 
-        # Start the 3-second delay in the background
-        socketio.start_background_task(
-            complete_trick_after_delay,
-            game_code
-        )
-
-        # Show the notification to the player who played the last card
-        flash(
-            f"{trick_winner.name} won the trick!",
-            "trick-winner"
-        )
-
-    return redirect(url_for("game", game_code=game_code))
+        if game.trick_number < 4:
+            game.trick_number += 1
+            game.current_player_id = trick_winner.id
+            game.table_cards = []
+            game.lead_suit = None
+            db.session.commit()
+            socketio.emit("game_updated", to=game_code)
+        else:
+            finish_round(game, trick_winner, winning_card)
 
 
-## for the interactive JavaScript
+# ---------------------------------------------------------------------
+# Socket.IO
+# ---------------------------------------------------------------------
+
 @socketio.on("join_lobby")
 def handle_join_lobby(data):
-
     game_code = data.get("game_code")
-
-    player_id = session.get("player_id")
-    player = db.session.get(Player, player_id)
-
+    access_token = data.get("access_token")
+    if not game_code or not access_token:
+        return
+    player = Player.query.filter_by(access_token=access_token).first()
     if player is None or player.game.game_code != game_code:
         return
-
     join_room(game_code)
 
 

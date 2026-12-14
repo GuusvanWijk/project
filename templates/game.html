@@ -1,195 +1,190 @@
+
 <!DOCTYPE html>
 <html>
 <head>
     <title>Taupen - Game</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
-
 <body
     data-game-code="{{ game.game_code }}"
     data-player-id="{{ player.id }}"
+    data-access-token="{{ access_token }}"
     data-page="game"
 >
+    <h1><a href="/" onclick="return confirm('Are you sure you want to return to the home screen? Your current game will be lost.')">TAUPEN</a></h1>
 
-    <h1>
-        <a href="/" onclick="return confirm('Are you sure you want to return to the home screen? Your current game will be lost.')">
-            TAUPEN
-        </a>
-    </h1>
-
-    
     {% with messages = get_flashed_messages(with_categories=true) %}
         {% for category, message in messages %}
-
             {% if category == "trick-winner" %}
-
-                <div id="trick-notification" class="trick-notification">
-                    🏆 {{ message }}
-                </div>
-
+                <div id="trick-notification" class="trick-notification">🏆 {{ message }}</div>
             {% else %}
-
                 <p class="{{ category }}">{{ message }}</p>
-
             {% endif %}
-
         {% endfor %}
     {% endwith %}
 
-
     {% if game.status == "finished" %}
-
         <h2>Game over!</h2>
-        <h3>{{ winner.name }} is the Toepkoning!</h3>
-
+        <h3>{{ winner.name }} is de Toepkoning!</h3>
     {% else %}
-
         <h2>Welcome {{ player.name }}!</h2>
+        <div class="game-status">
+            <span>Round: {{ game.round_number }}</span>
+            <span>Trick: {{ game.trick_number }} of 4</span>
+            <span>Jou score: {{ player.penalty_points }} penalty points</span>
+        </div>
 
-        <p>Round: {{ game.round_number }}</p>
-        <p>Trick: {{ game.trick_number }} of 4</p>
-
-        {% if is_my_turn %}
-            <h3>It is your turn!</h3>
+        {% if game.round_phase == "dirty_wash" %}
+            <section class="rule-panel">
+                <h3>Vuile was optie</h3>
+                {% if game.dirty_wash_claimant_id %}
+                    <p><strong>{{ claim_player.name }}</strong> claims to have vuile was.</p>
+                    <p>Other players: choose whether you want to check this claim.</p>
+                    {% if claim_player.id == player.id %}
+                        <p>Waiting for the other players to choose whether to check your cards.</p>
+                    {% elif can_vote_dirty_wash %}
+                        <div class="action-row">
+                            <form method="POST" action="{{ url_for('dirty_wash_action', game_code=game.game_code, access_token=access_token, action='check') }}">
+                                <button type="submit">Check vuile was</button>
+                            </form>
+                            <form method="POST" action="{{ url_for('dirty_wash_action', game_code=game.game_code, access_token=access_token, action='trust') }}">
+                                <button type="submit">Do not check</button>
+                            </form>
+                        </div>
+                    {% else %}
+                        <p>You have voted. Waiting for the other players...</p>
+                    {% endif %}
+                    <p>Votes received: {{ dirty_wash_votes|length }} / {{ game.players|selectattr("is_eliminated", "equalto", false)|list|length - 1 }}</p>
+                {% else %}
+                    {% if can_dirty_wash %}
+                        <div class="action-row">
+                            {% if can_claim_dirty_wash %}
+                                <form method="POST" action="{{ url_for('dirty_wash_action', game_code=game.game_code, access_token=access_token, action='claim') }}">
+                                    <button type="submit">Vuile was</button>
+                                </form>
+                            {% endif %}
+                            <form method="POST" action="{{ url_for('dirty_wash_action', game_code=game.game_code, access_token=access_token, action='geen') }}">
+                                <button type="submit">Geen vuile was</button>
+                            </form>
+                        </div>
+                    {% else %}
+                        <p>You have chosen Geen vuile was. Waiting for the other players...</p>
+                    {% endif %}
+                    {% if game.players|selectattr("is_eliminated", "equalto", false)|list|length > 5 %}
+                        <p>Vuile was is not available with more than 5 active players.</p>
+                    {% endif %}
+                    <p>Choices made: {{ dirty_wash_votes|length }} / {{ game.players|selectattr("is_eliminated", "equalto", false)|list|length }}</p>
+                {% endif %}
+            </section>
         {% else %}
-            <h3>Waiting for another player...</h3>
+            {% if game.toep_level > 0 %}
+                <section class="rule-panel toep-panel">
+                    <h3>🗣️ {{ toep_player.name if toep_player else "A player" }} toept! (Inzet: {{ game.toep_level + 1 }} strafpunten bij verlies)</h3>
+
+                    {% if is_toep_responder %}
+                        <p><strong>{{ player.name }}, it is your turn to respond.</strong></p>
+                        <div class="action-row">
+                            <form method="POST" action="{{ url_for('toep_action', game_code=game.game_code, access_token=access_token, action='go') }}">
+                                <button type="submit">Ik ga mee</button>
+                            </form>
+
+                            <form method="POST" action="{{ url_for('toep_action', game_code=game.game_code, access_token=access_token, action='pass') }}">
+                                <button type="submit">Ik pas (+{{ game.toep_level }} point(s))</button>
+                            </form>
+                        </div>
+                    {% else %}
+                        <p>Waiting for the next player to respond...</p>
+                    {% endif %}
+                </section>
+            {% endif %}
+
+            <div class="turn-status">
+                {% if can_play %}
+                    <h3>It is your turn!</h3>
+                {% elif game.toep_responder_id == player.id %}
+                    <h3>Your response to the Toep is required.</h3>
+                {% else %}
+                    <h3>Waiting for another player...</h3>
+                {% endif %}
+            </div>
+
+            {% if can_toep %}
+                <form class="toep-main-button" method="POST" action="{{ url_for('toep_action', game_code=game.game_code, access_token=access_token, action='toep') }}">
+                    <button type="submit">🖐 TOEP!</button>
+                </form>
+            {% elif can_play and can_overtoep %}
+                <form class="toep-main-button" method="POST" action="{{ url_for('toep_action', game_code=game.game_code, access_token=access_token, action='overtoep') }}">
+                    <button type="submit">🖐 OVERTOEP!</button>
+                </form>
+            {% endif %}
         {% endif %}
 
-
-        <h3>Cards on the table:</h3>
-
-        <!-- OPPONENTS -->
         <div class="opponents-row">
-
             {% for p in game.players %}
                 {% if p.id != player.id %}
-
                     <div class="player-seat
                         {% if p.id == game.current_player_id %}active-turn{% endif %}
-                        {% if p.is_eliminated %}eliminated-player{% endif %}">
-
+                        {% if p.is_eliminated %}eliminated-player{% endif %}
+                        {% if p.id in (game.round_folded_ids or []) %}folded-player{% endif %}">
                         <strong>{{ p.name }}</strong>
                         <span>{{ p.penalty_points }} penalty points</span>
+                        {% if p.is_eliminated %}<span>Eliminated</span>
+                        {% elif p.id in (game.round_folded_ids or []) %}<span>Passed this round</span>
+                        {% elif p.id == game.current_player_id and game.round_phase == "playing" %}<span class="turn-label">Playing now</span>{% endif %}
 
-                        {% if p.is_eliminated %}
-                            <span>Eliminated</span>
-                        {% elif p.id == game.current_player_id %}
-                            <span class="turn-label">Playing now</span>
+                        {% if p.dirty_wash_exposed and p.cards %}
+                            <span>Exposed hand:</span>
+                            <div class="exposed-cards">
+                                {% for card in p.cards %}
+                                    <img src="{{ url_for('static', filename='cards/' ~ (card | card_image)) }}" alt="Exposed card">
+                                {% endfor %}
+                            </div>
                         {% endif %}
-
                     </div>
-
                 {% endif %}
             {% endfor %}
-
         </div>
 
-
-        <!-- CARDS ON THE TABLE -->
         <div id="played-cards" class="played-cards">
-
             {% if game.table_cards %}
-
                 {% for card in game.table_cards %}
-
                     <div class="played-card">
-
-                        <img
-                            src="{{ url_for('static', filename='cards/' ~ (card | card_image)) }}"
-                            alt="{{ card.value }} of {{ card.suit }}"
-                            class="playing-card"
-                        >
-
+                        <img src="{{ url_for('static', filename='cards/' ~ (card | card_image)) }}" alt="{{ card.value }} of {{ card.suit }}" class="playing-card">
                         <span>{{ card.player_name }}</span>
-
                     </div>
-
                 {% endfor %}
-
             {% else %}
-
                 <p id="empty-table-message">Waiting for the first card...</p>
-
             {% endif %}
-
         </div>
 
-
-        <!-- YOUR PLAYER INFORMATION -->
         <div class="my-player">
-
-            <strong>
-                {{ player.name }} (You)
-            </strong>
-
+            <strong>{{ player.name }} (You)</strong>
             <span>{{ player.penalty_points }} penalty points</span>
-
-            {% if player.is_eliminated %}
-                <span>Eliminated</span>
-            {% elif player.id == game.current_player_id %}
-                <span class="turn-label">Your turn!</span>
-            {% endif %}
-
+            {% if player.is_eliminated %}<span>Eliminated</span>
+            {% elif player.id in (game.round_folded_ids or []) %}<span>Passed this round</span>
+            {% elif can_play %}<span class="turn-label">Your turn!</span>{% endif %}
         </div>
 
-
-        <!-- YOUR HAND -->
-        <h3>Your cards:</h3>
-
+        <h3>Your cards</h3>
         <div class="hand-cards">
-
             {% for card in cards %}
-
-                {% if is_my_turn %}
-
-                    <form method="POST"
-                        action="{{ url_for('play_card',
-                        game_code=game.game_code,
-                        card_index=loop.index0) }}"
-                        class="hand-card-form">
-
+                {% if can_play %}
+                    <form method="POST" action="{{ url_for('play_card', game_code=game.game_code, access_token=access_token, card_index=loop.index0) }}" class="hand-card-form">
                         <button type="submit" class="card-button">
-                            <img
-                                src="{{ url_for('static', filename='cards/' ~ (card | card_image)) }}"
-                                alt="{{ card.value }} of {{ card.suit }}"
-                                class="playing-card"
-                            >
+                            <img src="{{ url_for('static', filename='cards/' ~ (card | card_image)) }}" alt="{{ card.value }} of {{ card.suit }}" class="playing-card">
                         </button>
-
                     </form>
-
                 {% else %}
-
                     <div class="hand-card">
-                        <img
-                            src="{{ url_for('static', filename='cards/' ~ (card | card_image)) }}"
-                            alt="{{ card.value }} of {{ card.suit }}"
-                            class="playing-card"
-                        >
+                        <img src="{{ url_for('static', filename='cards/' ~ (card | card_image)) }}" alt="{{ card.value }} of {{ card.suit }}" class="playing-card">
                     </div>
-
                 {% endif %}
-
             {% endfor %}
-
         </div>
-
-        <h3>Players:</h3>
-
-        {% for p in game.players %}
-            <p>
-                {{ p.name }} — {{ p.penalty_points }} penalty points
-
-                {% if p.is_eliminated %}
-                    (Eliminated)
-                {% endif %}
-            </p>
-        {% endfor %}
-
     {% endif %}
 
     <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
     <script src="{{ url_for('static', filename='socket.js') }}"></script>
-
 </body>
 </html>
