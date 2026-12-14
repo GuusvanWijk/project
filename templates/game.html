@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html>
 <head>
@@ -56,53 +55,37 @@
             <h3>Waiting for another player...</h3>
         {% endif %}
 
-        <h3>Your cards:</h3>
 
-        <div class="hand-cards">
+        <h3>Cards on the table:</h3>
 
-            {% for card in cards %}
+        <!-- OPPONENTS -->
+        <div class="opponents-row">
 
-                {% if is_my_turn %}
+            {% for p in game.players %}
+                {% if p.id != player.id %}
 
-                    <form method="POST"
-                        action="{{ url_for('play_card',
-                        game_code=game.game_code,
-                        card_index=loop.index0) }}"
-                        class="hand-card-form">
+                    <div class="player-seat
+                        {% if p.id == game.current_player_id %}active-turn{% endif %}
+                        {% if p.is_eliminated %}eliminated-player{% endif %}">
 
-                        <button type="submit" class="card-button">
+                        <strong>{{ p.name }}</strong>
+                        <span>{{ p.penalty_points }} penalty points</span>
 
-                            <img
-                                src="{{ url_for('static', filename='cards/' ~ (card | card_image)) }}"
-                                alt="{{ card.value }} of {{ card.suit }}"
-                                class="playing-card"
-                            >
-
-                        </button>
-
-                    </form>
-
-                {% else %}
-
-                    <div class="hand-card">
-
-                        <img
-                            src="{{ url_for('static', filename='cards/' ~ (card | card_image)) }}"
-                            alt="{{ card.value }} of {{ card.suit }}"
-                            class="playing-card"
-                        >
+                        {% if p.is_eliminated %}
+                            <span>Eliminated</span>
+                        {% elif p.id == game.current_player_id %}
+                            <span class="turn-label">Playing now</span>
+                        {% endif %}
 
                     </div>
 
                 {% endif %}
-
             {% endfor %}
 
         </div>
 
 
-        <h3>Cards on the table:</h3>
-
+        <!-- CARDS ON THE TABLE -->
         <div id="played-cards" class="played-cards">
 
             {% if game.table_cards %}
@@ -125,9 +108,69 @@
 
             {% else %}
 
-                <p id="empty-table-message">No cards played yet.</p>
+                <p id="empty-table-message">Waiting for the first card...</p>
 
             {% endif %}
+
+        </div>
+
+
+        <!-- YOUR PLAYER INFORMATION -->
+        <div class="my-player">
+
+            <strong>
+                {{ player.name }} (You)
+            </strong>
+
+            <span>{{ player.penalty_points }} penalty points</span>
+
+            {% if player.is_eliminated %}
+                <span>Eliminated</span>
+            {% elif player.id == game.current_player_id %}
+                <span class="turn-label">Your turn!</span>
+            {% endif %}
+
+        </div>
+
+
+        <!-- YOUR HAND -->
+        <h3>Your cards:</h3>
+
+        <div class="hand-cards">
+
+            {% for card in cards %}
+
+                {% if is_my_turn %}
+
+                    <form method="POST"
+                        action="{{ url_for('play_card',
+                        game_code=game.game_code,
+                        card_index=loop.index0) }}"
+                        class="hand-card-form">
+
+                        <button type="submit" class="card-button">
+                            <img
+                                src="{{ url_for('static', filename='cards/' ~ (card | card_image)) }}"
+                                alt="{{ card.value }} of {{ card.suit }}"
+                                class="playing-card"
+                            >
+                        </button>
+
+                    </form>
+
+                {% else %}
+
+                    <div class="hand-card">
+                        <img
+                            src="{{ url_for('static', filename='cards/' ~ (card | card_image)) }}"
+                            alt="{{ card.value }} of {{ card.suit }}"
+                            class="playing-card"
+                        >
+                    </div>
+
+                {% endif %}
+
+            {% endfor %}
 
         </div>
 

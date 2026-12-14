@@ -275,7 +275,17 @@ def join_game():
             return render_template("join_game.html", error="Game not found. Please check the code.")
 
         if game.status != "waiting":
-            return render_template("join_game.html", error="This game has already started.")
+            return render_template(
+                "join_game.html",
+                error="This game has already started."
+            )
+
+        # Maximum of 6 players, including the host
+        if len(game.players) >= 6:
+            return render_template(
+                "join_game.html",
+                error="This game is full. Maximum 6 players allowed."
+            )
 
         player = Player(name=name, is_host=False)
 

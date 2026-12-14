@@ -249,19 +249,129 @@ h3:last-of-type {
     border: 2px solid #f5d58a;
 }
 
+/* VIRTUAL CARD TABLE */
+
+.game-table {
+    position: relative;
+    width: 100%;
+    min-height: 480px;
+    margin: 30px auto;
+    background: radial-gradient(ellipse at center, #28764b, #155337 75%, #103d2b);
+    border: 8px solid #79502e;
+    border-radius: 48%;
+    box-shadow:
+        inset 0 0 35px rgba(0, 0, 0, 0.35),
+        0 10px 25px rgba(0, 0, 0, 0.35);
+}
+
+/* OPPONENTS ABOVE THE TABLE */
+
+.opponents-row {
+    display: flex;
+    justify-content: center;
+    align-items: stretch;
+    flex-wrap: wrap;
+    gap: 15px;
+    margin: 35px 0;
+}
+
+/* PLAYER INFORMATION */
+
+.player-seat,
+.my-player {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-width: 115px;
+    padding: 12px 18px;
+    background: rgba(5, 35, 22, 0.8);
+    border: 2px solid rgba(245, 213, 138, 0.35);
+    border-radius: 10px;
+    color: white;
+    text-align: center;
+}
+
+.player-seat strong,
+.my-player strong {
+    color: #f5d58a;
+    font-size: 16px;
+}
+
+.player-seat span,
+.my-player span {
+    font-size: 12px;
+}
+
+/* CURRENT PLAYER HIGHLIGHT */
+
+.player-seat.active-turn,
+.my-player:has(.turn-label) {
+    border-color: #a9edb8;
+    box-shadow: 0 0 10px rgba(169, 237, 184, 0.3);
+}
+
+.turn-label {
+    color: #a9edb8;
+    font-weight: bold;
+}
+
+/* ELIMINATED PLAYERS */
+
+.player-seat.eliminated-player {
+    opacity: 0.45;
+}
+
+/* PLAYING AREA */
+
+.played-cards {
+    min-height: 200px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    flex-wrap: wrap;
+    margin: 25px auto;
+    padding: 20px;
+    background: rgba(5, 35, 22, 0.45);
+    border: 1px solid rgba(245, 213, 138, 0.3);
+    border-radius: 12px;
+    box-shadow: inset 0 0 20px rgba(0, 0, 0, 0.2);
+}
+
+/* YOUR POSITION BELOW THE TABLE */
+
+.my-player {
+    width: fit-content;
+    min-width: 150px;
+    margin: 30px auto 15px;
+    border-color: rgba(245, 213, 138, 0.7);
+}
+
 /* MOBILE */
 
 @media (max-width: 650px) {
-    body {
-        padding: 15px;
+    .opponents-row {
+        gap: 8px;
     }
 
-    h1 {
-        font-size: 30px;
-        letter-spacing: 5px;
+    .player-seat {
+        min-width: 90px;
+        padding: 9px;
     }
 
-    h2 {
-        font-size: 23px;
+    .player-seat strong,
+    .my-player strong {
+        font-size: 13px;
+    }
+
+    .player-seat span,
+    .my-player span {
+        font-size: 10px;
+    }
+
+    .played-cards {
+        min-height: 150px;
+        padding: 10px;
     }
 }
