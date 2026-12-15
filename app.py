@@ -12,7 +12,7 @@ from cards import Deck, Card
 
 
 app = Flask(__name__)
-app.secret_key = "replace-this-with-a-long-random-secret-key"
+app.secret_key = "secrectkey"
 socketio = SocketIO(app)
 
 app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///taupen.db"
@@ -126,7 +126,7 @@ def next_toep_responder(game):
 
 def award_points(player, points):
     player.penalty_points += points
-    if player.penalty_points >= 15:
+    if player.penalty_points >= 11:
         player.is_eliminated = True
 
 
@@ -903,7 +903,7 @@ def play_card(game_code, access_token, card_index):
 
 def complete_trick_after_delay(game_code):
     socketio.sleep(2)
-
+    
     with app.app_context():
         game = Game.query.filter_by(game_code=game_code).first()
         if game is None or game.status != "playing" or game.round_phase != "playing":
