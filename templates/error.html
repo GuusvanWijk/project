@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+    <meta charset="UTF-8">
+    <title>Fout {{ code }} — Online Toepen</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <main class="error-panel">
+        <h1>Fout {{ code }}</h1>
+        <p>{{ message }}</p>
+
+        <div class="action-row">
+            <form method="GET" action="{{ url_for('index') }}">
+                <button type="submit">Terug naar start</button>
+            </form>
+        </div>
+    </main>
+</body>
+</html>

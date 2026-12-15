@@ -9,11 +9,19 @@
 
         <h1>TOEPEN</h1>
         
-        <a href="/count-points">Punten tellen</a>
-        <br>
-        <a href="/create-game">Nieuw online spel</a>
-        <br>
-        <a href="/join-game">Spel joinen</a>
+        <div class="action-row">
+            <form method="GET" action="/count-points">
+                <button type="submit">Punten tellen</button>
+            </form>
+
+            <form method="GET" action="/create-game">
+                <button type="submit">Nieuw online spel</button>
+            </form>
+
+            <form method="GET" action="/join-game">
+                <button type="submit">Spel joinen</button>
+            </form>
+        </div>
 
     </body>
 </html>

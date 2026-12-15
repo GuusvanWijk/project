@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html>
 <head>
@@ -68,7 +67,11 @@
                             </form>
                         </div>
                     {% else %}
-                        <p>Je hebt gekozen voor Geen vuile was. Je wacht op de andere spelers...</p>
+                        {% if my_dirty_wash_vote == "geen" %}
+                            <p>Je hebt gekozen voor Geen vuile was. Je wacht op de andere spelers...</p>
+                        {% else %}
+                            <p>Jouw vuile-was-keuze voor deze hand is verwerkt. Je wacht op de andere spelers...</p>
+                        {% endif %}
                     {% endif %}
                     {% if game.players|selectattr("is_eliminated", "equalto", false)|list|length > 5 %}
                         <p>Vuile was is niet mogelijk met meer dan 5 actieve spelers.</p>
