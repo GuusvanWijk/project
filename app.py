@@ -5,7 +5,7 @@ import random
 
 # Flask web framework imports for routing, templates, requests, sessions, and redirects
 from flask import Flask, render_template, request
-from flask import abort, session, redirect, url_for, flash
+from flask import session, redirect, url_for, flash
 
 # Flask-SocketIO imports for real-time multiplayer updates using WebSocket rooms
 from flask_socketio import SocketIO, join_room
@@ -37,6 +37,15 @@ socketio = SocketIO(app)       # Wraps the Flask app to support real-time Socket
 app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///taupen.db"
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 db.init_app(app)
+
+
+# ---------------------------------------------------------------------
+# Error Handling Helper
+# ---------------------------------------------------------------------
+
+def raise_error(status_code: int, message: str):
+    """Renders error.html directly with the HTTP status code and error message."""
+    return render_template("error.html", code=status_code, message=message), status_code
 
 
 # ---------------------------------------------------------------------
@@ -100,15 +109,19 @@ with app.app_context():
 def get_player_for_game(game_code, access_token):
     """
     Authenticates a player using the game_code and their unique access_token.
-    Returns (game, player) if valid, 404 if game doesn't exist, or 403 if token is invalid.
+    Returns (game, player, None) if valid, or (None, None, error_response) on failure.
     """
-    game = Game.query.filter_by(game_code=game_code).first_or_404()
+    game = Game.query.filter_by(game_code=game_code).first()
+    if game is None:
+        return None, None, raise_error(404, f"Game '{game_code}' was not found.")
+
     player = Player.query.filter_by(
         game_id=game.id, access_token=access_token
     ).first()
     if player is None:
-        abort(403)
-    return game, player
+        return None, None, raise_error(403, "Invalid or missing access token for this game.")
+
+    return game, player, None
 
 
 def game_redirect(game_code, access_token):
@@ -511,7 +524,9 @@ def create_game():
 @app.route("/lobby/<game_code>/<access_token>")
 def lobby(game_code, access_token):
     """Renders the lobby waiting room for an authenticated player."""
-    game, player = get_player_for_game(game_code, access_token)
+    game, player, err = get_player_for_game(game_code, access_token)
+    if err:
+        return err
     return render_template("lobby.html", game=game, player=player)
 
 
@@ -574,10 +589,12 @@ def join_game():
 @app.route("/start-game/<game_code>/<access_token>", methods=["POST"])
 def start_game(game_code, access_token):
     """Starts the match (host only), chooses a dealer, and deals round 1."""
-    game, player = get_player_for_game(game_code, access_token)
+    game, player, err = get_player_for_game(game_code, access_token)
+    if err:
+        return err
 
     if not player.is_host:
-        abort(403)
+        return raise_error(403, "Only the host can start the game.")
     if game.status != "waiting":
         return game_redirect(game_code, access_token)
 
@@ -618,7 +635,10 @@ def start_game(game_code, access_token):
 @app.route("/game/<game_code>/<access_token>")
 def game(game_code, access_token):
     """Renders the active game view and determines allowed UI actions for `player`."""
-    game, player = get_player_for_game(game_code, access_token)
+    game, player, err = get_player_for_game(game_code, access_token)
+    if err:
+        return err
+
     winner = db.session.get(Player, game.winner_id) if game.winner_id else None
 
     folded_ids = game.round_folded_ids or []
@@ -710,7 +730,9 @@ def game(game_code, access_token):
 @app.route("/dirty-wash/<game_code>/<access_token>/<action>", methods=["POST"])
 def dirty_wash_action(game_code, access_token, action):
     """Handles 'claim', 'check', 'trust', and 'geen' actions during 'dirty_wash'."""
-    game, player = get_player_for_game(game_code, access_token)
+    game, player, err = get_player_for_game(game_code, access_token)
+    if err:
+        return err
 
     if game.status != "playing" or game.round_phase != "dirty_wash":
         return game_redirect(game_code, access_token)
@@ -723,7 +745,7 @@ def dirty_wash_action(game_code, access_token, action):
         return game_redirect(game_code, access_token)
 
     if player not in active:
-        abort(403)
+        return raise_error(403, "Eliminated players cannot perform vuile-was actions.")
 
     claimant = (
         db.session.get(Player, game.dirty_wash_claimant_id)
@@ -733,12 +755,12 @@ def dirty_wash_action(game_code, access_token, action):
     done_ids = list(game.dirty_wash_done_ids or [])
 
     if action == "claim":
-        if (
-            claimant is not None
-            or player.dirty_wash_exposed
-            or player.id in done_ids
-        ):
-            abort(403)
+        if claimant is not None:
+            return raise_error(403, "Another player already has an active vuile-was claim.")
+        if player.dirty_wash_exposed:
+            return raise_error(403, "You cannot claim vuile was with exposed cards.")
+        if player.id in done_ids:
+            return raise_error(403, "You have already made your vuile-was choice this round.")
 
         game.dirty_wash_claimant_id = player.id
 
@@ -755,10 +777,12 @@ def dirty_wash_action(game_code, access_token, action):
         )
 
     elif action in ("check", "trust"):
-        if claimant is None or claimant.id == player.id:
-            abort(403)
+        if claimant is None:
+            return raise_error(403, "There is no active vuile-was claim to vote on.")
+        if claimant.id == player.id:
+            return raise_error(403, "You cannot vote on your own vuile-was claim.")
         if str(player.id) in votes:
-            abort(403)
+            return raise_error(403, "You have already voted on this vuile-was claim.")
 
         votes[str(player.id)] = action
         game.dirty_wash_votes = votes
@@ -773,8 +797,10 @@ def dirty_wash_action(game_code, access_token, action):
                 game.round_phase = "playing"
 
     elif action == "geen":
-        if claimant is not None or player.id in done_ids:
-            abort(403)
+        if claimant is not None:
+            return raise_error(403, "Cannot choose 'geen vuile was' while a claim is being voted on.")
+        if player.id in done_ids:
+            return raise_error(403, "You have already made your vuile-was choice this round.")
 
         done_ids.append(player.id)
         game.dirty_wash_done_ids = done_ids
@@ -787,7 +813,7 @@ def dirty_wash_action(game_code, access_token, action):
             flash("Everyone chose Geen vuile was. The round begins!")
 
     else:
-        abort(404)
+        return raise_error(404, f"Unknown vuile-was action '{action}'.")
 
     survivors = active_players(game)
     if len(survivors) <= 1:
@@ -807,24 +833,27 @@ def dirty_wash_action(game_code, access_token, action):
 @app.route("/toep/<game_code>/<access_token>/<action>", methods=["POST"])
 def toep_action(game_code, access_token, action):
     """Handles 'toep', 'go', 'pass', and 'overtoep' actions during 'playing'."""
-    game, player = get_player_for_game(game_code, access_token)
+    game, player, err = get_player_for_game(game_code, access_token)
+    if err:
+        return err
 
-    if (
-        game.status != "playing"
-        or game.round_phase != "playing"
-        or player.is_eliminated
-        or player.id in (game.round_folded_ids or [])
-    ):
-        abort(403)
+    if game.status != "playing" or game.round_phase != "playing":
+        return raise_error(403, "Toep actions are only allowed during the playing phase.")
+    if player.is_eliminated:
+        return raise_error(403, "Eliminated players cannot perform toep actions.")
+    if player.id in (game.round_folded_ids or []):
+        return raise_error(403, "Folded players cannot perform toep actions.")
 
     if action == "toep":
-        if (
-            game.toep_level != 0
-            or game.toep_responder_id is not None
-            or game.current_player_id != player.id
-            or len(game.table_cards or []) >= len(round_players(game))
-        ):
-            abort(403)
+        if game.toep_level != 0:
+            return raise_error(403, "A toep is already active in this round.")
+        if game.toep_responder_id is not None:
+            return raise_error(403, "Cannot toep while waiting for toep responses.")
+        if game.current_player_id != player.id:
+            return raise_error(403, "Only the current turn player can initiate a toep.")
+        if len(game.table_cards or []) >= len(round_players(game)):
+            return raise_error(403, "Cannot toep after all cards for this trick have been played.")
+
         game.toep_level = 1
         game.toep_last_player_id = player.id
         game.toep_joined_ids = [player.id]
@@ -835,23 +864,19 @@ def toep_action(game_code, access_token, action):
 
     elif action in ("go", "pass", "overtoep"):
         if game.toep_level == 0:
-            abort(403)
+            return raise_error(403, "There is no active toep to respond to or raise.")
 
         # A player may overtoep at any time after joining the current toep.
         if action == "overtoep":
-            if (
-                player.id not in (game.toep_joined_ids or [])
-                or player.id == game.toep_last_player_id
-                or (
-                    game.toep_responder_id is not None
-                    and game.toep_responder_id != player.id
-                )
-                or (
-                    game.toep_responder_id is None
-                    and game.current_player_id != player.id
-                )
-            ):
-                abort(403)
+            if player.id not in (game.toep_joined_ids or []):
+                return raise_error(403, "Only players who joined the toep can overtoep.")
+            if player.id == game.toep_last_player_id:
+                return raise_error(403, "You cannot overtoep your own toep.")
+            if game.toep_responder_id is not None and game.toep_responder_id != player.id:
+                return raise_error(403, "It is another player's turn to respond to the toep.")
+            if game.toep_responder_id is None and game.current_player_id != player.id:
+                return raise_error(403, "Only the current turn player can overtoep right now.")
+
             game.toep_level += 1
             game.toep_last_player_id = player.id
             game.toep_responses = {str(player.id): "overtoep"}
@@ -864,7 +889,7 @@ def toep_action(game_code, access_token, action):
 
         else:
             if game.toep_responder_id != player.id:
-                abort(403)
+                return raise_error(403, "It is not your turn to respond to the toep.")
             responses = dict(game.toep_responses or {})
             responses[str(player.id)] = action
             game.toep_responses = responses
@@ -896,7 +921,7 @@ def toep_action(game_code, access_token, action):
             game.toep_responder_id = next_responder.id if next_responder else None
 
     else:
-        abort(404)
+        return raise_error(404, f"Unknown toep action '{action}'.")
 
     # If only one player remains in the round, that player wins immediately.
     remaining = round_players(game)
@@ -918,7 +943,9 @@ def toep_action(game_code, access_token, action):
 @app.route("/play-card/<game_code>/<access_token>/<int:card_index>", methods=["POST"])
 def play_card(game_code, access_token, card_index):
     """Plays a selected card onto the table if valid and resolves completed tricks."""
-    game, player = get_player_for_game(game_code, access_token)
+    game, player, err = get_player_for_game(game_code, access_token)
+    if err:
+        return err
 
     if game.status != "playing" or game.round_phase != "playing":
         return game_redirect(game_code, access_token)
@@ -929,14 +956,16 @@ def play_card(game_code, access_token, card_index):
 
     players_in_round = round_players(game)
     if game.current_player_id != player.id or player not in players_in_round:
-        abort(403)
+        return raise_error(403, "It is not your turn to play a card.")
 
     if len(game.table_cards or []) >= len(players_in_round):
         return game_redirect(game_code, access_token)
 
     cards = list(player.cards or [])
+    if not cards:
+        return raise_error(404, "No cards given in player's hand.")
     if card_index < 0 or card_index >= len(cards):
-        abort(404)
+        return raise_error(404, f"Card index {card_index} is out of range.")
 
     selected_card = cards[card_index]
     if game.lead_suit is not None:
