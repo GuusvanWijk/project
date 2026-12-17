@@ -7,7 +7,7 @@ class Card:
         self.value = value
 
     def get_value(self) -> int:
-        # Toepen: 10 is highest, then 9, 8, 7, A, K, Q, J.
+        # Toepen: 10 is het hoogste, daarna 9, 8, 7, A, K, Q, J.
         card_values = {
             "J": 1,
             "Q": 2,
